@@ -1,0 +1,212 @@
+name: ${COMPOSE_PROJECT_NAME:?COMPOSE_PROJECT_NAME is required}
+
+x-workorder-labels: &workorder-labels
+  com.example.workorder.tenant-id: ${TENANT_ID:?TENANT_ID is required}
+  com.example.workorder.tenant-slug: ${TENANT_SLUG:?TENANT_SLUG is required}
+
+x-application-environment: &application-environment
+  WORKORDER_TENANT_ID: ${TENANT_ID:?TENANT_ID is required}
+  WORKORDER_TENANT_SLUG: ${TENANT_SLUG:?TENANT_SLUG is required}
+  WORKORDER_DATABASE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DATABASE:?POSTGRES_DATABASE is required}
+  WORKORDER_DATABASE_USERNAME: ${POSTGRES_USER:?POSTGRES_USER is required}
+  WORKORDER_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+  WORKORDER_QUEUE_REDIS_URI: redis://redis:6379
+  WORKORDER_QUEUE_NAMESPACE: ${QUEUE_NAMESPACE:?QUEUE_NAMESPACE is required}
+  WORKORDER_QUEUE_REDIS_PASSWORD_FILE: /run/secrets/redis_password
+  WORKORDER_OBJECT_STORAGE_ENDPOINT: http://object-storage:9000
+  WORKORDER_OBJECT_STORAGE_BUCKET: ${OBJECT_STORAGE_BUCKET:?OBJECT_STORAGE_BUCKET is required}
+  WORKORDER_OBJECT_STORAGE_ACCESS_KEY_FILE: /run/secrets/object_storage_access_key
+  WORKORDER_OBJECT_STORAGE_SECRET_KEY_FILE: /run/secrets/object_storage_secret_key
+
+x-application-secrets: &application-secrets
+  - postgres_password
+  - redis_password
+  - object_storage_access_key
+  - object_storage_secret_key
+
+services:
+  api:
+    image: ${WORKORDER_API_IMAGE:?WORKORDER_API_IMAGE is required}
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile
+      target: api-runtime
+    environment: *application-environment
+    secrets: *application-secrets
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      object-storage-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${API_PORT:?API_PORT is required}:8080"
+    networks:
+      - ingress
+      - data-plane
+    labels: *workorder-labels
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  worker:
+    image: ${WORKORDER_WORKER_IMAGE:?WORKORDER_WORKER_IMAGE is required}
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile
+      target: worker-runtime
+    environment: *application-environment
+    secrets: *application-secrets
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      object-storage-init:
+        condition: service_completed_successfully
+    networks:
+      - egress
+      - data-plane
+    labels: *workorder-labels
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  postgres:
+    image: ${POSTGRES_IMAGE:?POSTGRES_IMAGE is required}
+    environment:
+      POSTGRES_DB: ${POSTGRES_DATABASE:?POSTGRES_DATABASE is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      WORKORDER_TENANT_ID: ${TENANT_ID:?TENANT_ID is required}
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - data-plane
+    labels: *workorder-labels
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  redis:
+    image: ${REDIS_IMAGE:?REDIS_IMAGE is required}
+    user: redis
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        printf 'appendonly yes\nappendfsync everysec\nrequirepass %s\n' \
+          "$$(cat /run/secrets/redis_password)" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
+    secrets:
+      - redis_password
+    volumes:
+      - redis-data:/data
+    networks:
+      - data-plane
+    labels: *workorder-labels
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_password)\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  object-storage:
+    image: ${MINIO_IMAGE:?MINIO_IMAGE is required}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER_FILE: /run/secrets/object_storage_access_key
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/object_storage_secret_key
+      MINIO_SITE_NAME: ${TENANT_SLUG:?TENANT_SLUG is required}
+    secrets:
+      - object_storage_access_key
+      - object_storage_secret_key
+    volumes:
+      - object-storage-data:/data
+    networks:
+      - data-plane
+    labels: *workorder-labels
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  object-storage-init:
+    image: ${MINIO_IMAGE:?MINIO_IMAGE is required}
+    entrypoint:
+      - /bin/sh
+      - -ec
+    command:
+      - |
+        mc alias set tenant http://object-storage:9000 \
+          "$$(cat /run/secrets/object_storage_access_key)" \
+          "$$(cat /run/secrets/object_storage_secret_key)"
+        mc mb --ignore-existing "tenant/${OBJECT_STORAGE_BUCKET}"
+    environment:
+      MC_CONFIG_DIR: /tmp/mc
+    secrets:
+      - object_storage_access_key
+      - object_storage_secret_key
+    depends_on:
+      object-storage:
+        condition: service_healthy
+    networks:
+      - data-plane
+    labels: *workorder-labels
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+networks:
+  ingress:
+  egress:
+  data-plane:
+    # 数据面网络禁止直接出网；API/Worker 分别通过独立入口/出网网络访问边界外服务。
+    internal: true
+
+volumes:
+  postgres-data:
+  redis-data:
+  object-storage-data:
+
+secrets:
+  postgres_password:
+    file: ${POSTGRES_PASSWORD_FILE:?POSTGRES_PASSWORD_FILE is required}
+  redis_password:
+    file: ${REDIS_PASSWORD_FILE:?REDIS_PASSWORD_FILE is required}
+  object_storage_access_key:
+    file: ${OBJECT_STORAGE_ACCESS_KEY_FILE:?OBJECT_STORAGE_ACCESS_KEY_FILE is required}
+  object_storage_secret_key:
+    file: ${OBJECT_STORAGE_SECRET_KEY_FILE:?OBJECT_STORAGE_SECRET_KEY_FILE is required}

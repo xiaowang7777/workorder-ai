@@ -63,6 +63,22 @@ API 默认使用 `8080` 端口。Worker 强制使用非 Web 模式并保持进�
 
 当前不要求配置模型或 Connector。后续接入外部实现时必须采用条件装配，并继续保证两类配置都缺失时 API 与 Worker 可以启动。
 
-## 5. 当前交付边界
+## 5. 每租户部署模板
 
-当前基线不创建业务 API、数据库表、OIDC、工单状态机、模型 Provider 或 Connector Adapter。这些能力分别由后续 Phase 1/2/4 issue 实现。本阶段建立可以承载这些能力且可自动验证的工程边界。
+`deploy/compose` 提供 P1-02 的本地与集成环境参考实现。租户配置生成器会固定 `tenant_id`，并派生独立 Compose Project、对象桶、队列命名空间和四个 Secret 文件引用。Compose Project 自动为网络、卷和 Secret 对象加租户项目前缀，因此 tenant-a 与 tenant-b 不会共享数据面资源。
+
+模板包含 API、Worker、PostgreSQL/pgvector、Redis 和 MinIO。只有 API 映射到宿主回环地址；数据库、队列、对象存储和 Worker 只存在于租户内部网络。MinIO 初始化任务仅创建空桶，不写入 PDF、Chunk、向量或知识记录。
+
+部署模板验收属于 `architecture-tests`，覆盖：
+
+- 生成两个租户时资源标识与 Secret 引用全部不同；
+- 非法 slug、UUID、端口或 Secret 路径在写入配置前拒绝；
+- slug/端口边界和重复生成恢复；
+- 固定版本镜像、非 root 应用容器和 `tenant_id` 纵深配置；
+- Compose/Docker 制品不包含明文 Secret、业务 PDF 或业务 SQL。
+
+具体命令和 Secret 准备要求见 [`deploy/compose/README.md`](../deploy/compose/README.md)。
+
+## 6. 当前交付边界
+
+当前基线不创建业务 API、数据库表、OIDC、工单状态机、模型 Provider 或 Connector Adapter；Redis 仅作为每租户独立队列/缓存资源启动，尚未接入应用任务协议。这些能力分别由后续 Phase 1/2/4 issue 实现。本阶段建立可以承载这些能力且可自动验证的工程与部署边界。

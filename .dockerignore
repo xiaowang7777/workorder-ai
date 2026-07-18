@@ -1,0 +1,9 @@
+.git
+.idea
+**/target
+deploy/compose/tenants
+deploy/compose/secrets
+docs
+prd
+*.iml
+.DS_Store
