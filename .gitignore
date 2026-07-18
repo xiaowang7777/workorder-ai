@@ -1,0 +1,8 @@
+.DS_Store
+.idea/
+*.iml
+target/
+**/target/
+deploy/compose/tenants/*
+!deploy/compose/tenants/.gitkeep
+deploy/compose/secrets/

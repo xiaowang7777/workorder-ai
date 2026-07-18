@@ -1,0 +1,7 @@
+spring:
+  application:
+    name: workorder-worker
+  main:
+    # Worker 尚未接入队列时也必须保持进程存活，避免部署探针把正常退出误判为可服务实例。
+    keep-alive: true
+    web-application-type: none
