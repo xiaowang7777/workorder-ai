@@ -6,6 +6,9 @@
 
 ## 本地验证
 
+领域模型、迁移顺序与当前未实现边界见 [领域模型与数据库迁移实现说明](docs/domain-model-and-migration.md)。
+外部 HTTP 契约见 [OpenAPI 3.1 规范](spec/openapi.yaml)，可通过 `scripts/generate-openapi.ps1` 从 PRD 资源表重新生成。
+
 前置条件：JDK 17。Maven 由仓库内 Wrapper 自动提供。
 
 ```bash
